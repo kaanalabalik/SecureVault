@@ -1,9 +1,14 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:encrypt/encrypt.dart' as encrypt;
-import 'dart:convert';
 import 'dart:math';
+
+import 'crypto/vault_crypto.dart';
+import 'services/clipboard_guard.dart';
+import 'services/key_value_store.dart';
+import 'services/vault_service.dart';
+
+// Kripto ve saklama mantığı lib/crypto ve lib/services altında.
+final vault = VaultService(const SecureKeyValueStore());
+final clipboardGuard = ClipboardGuard();
 
 void main() {
   runApp(const SecureVaultApp());
@@ -27,106 +32,6 @@ class SecureVaultApp extends StatelessWidget {
   }
 }
 
-// ============ ŞİFRELEME SERVİSİ ============
-class EncryptionService {
-  static const _keyStorageKey = 'encryption_key';
-  static const _ivStorageKey = 'encryption_iv';
-  static final _storage = FlutterSecureStorage();
-
-  static encrypt.Key? _key;
-  static encrypt.IV? _iv;
-
-  static Future<void> initialize() async {
-    String? keyString = await _storage.read(key: _keyStorageKey);
-    String? ivString = await _storage.read(key: _ivStorageKey);
-
-    if (keyString == null || ivString == null) {
-      // İlk kurulum - yeni key ve IV oluştur
-      final random = Random.secure();
-      final keyBytes = List<int>.generate(32, (_) => random.nextInt(256));
-      final ivBytes = List<int>.generate(16, (_) => random.nextInt(256));
-
-      keyString = base64.encode(keyBytes);
-      ivString = base64.encode(ivBytes);
-
-      await _storage.write(key: _keyStorageKey, value: keyString);
-      await _storage.write(key: _ivStorageKey, value: ivString);
-    }
-
-    _key = encrypt.Key.fromBase64(keyString);
-    _iv = encrypt.IV.fromBase64(ivString);
-  }
-
-  static String encryptText(String plainText) {
-    if (_key == null || _iv == null) return plainText;
-    final encrypter = encrypt.Encrypter(encrypt.AES(_key!));
-    final encrypted = encrypter.encrypt(plainText, iv: _iv);
-    return encrypted.base64;
-  }
-
-  static String decryptText(String encryptedText) {
-    if (_key == null || _iv == null) return encryptedText;
-    try {
-      final encrypter = encrypt.Encrypter(encrypt.AES(_key!));
-      final decrypted = encrypter.decrypt64(encryptedText, iv: _iv);
-      return decrypted;
-    } catch (e) {
-      return encryptedText;
-    }
-  }
-}
-
-// ============ VERİ SAKLAMA SERVİSİ ============
-class StorageService {
-  static const _storage = FlutterSecureStorage();
-  static const _passwordsKey = 'saved_passwords';
-  static const _masterPasswordKey = 'master_password';
-
-  // Master password kaydet
-  static Future<void> setMasterPassword(String password) async {
-    final encrypted = EncryptionService.encryptText(password);
-    await _storage.write(key: _masterPasswordKey, value: encrypted);
-  }
-
-  // Master password kontrol
-  static Future<String?> getMasterPassword() async {
-    final encrypted = await _storage.read(key: _masterPasswordKey);
-    if (encrypted == null) return null;
-    return EncryptionService.decryptText(encrypted);
-  }
-
-  // Şifreleri kaydet
-  static Future<void> savePasswords(List<Map<String, String>> passwords) async {
-    // Her şifreyi encrypt et
-    final encryptedList = passwords.map((p) {
-      return {
-        'title': p['title']!,
-        'username': p['username']!,
-        'password': EncryptionService.encryptText(p['password']!),
-        'category': p['category']!,
-      };
-    }).toList();
-
-    final jsonString = jsonEncode(encryptedList);
-    await _storage.write(key: _passwordsKey, value: jsonString);
-  }
-
-  // Şifreleri yükle
-  static Future<List<Map<String, String>>> loadPasswords() async {
-    final jsonString = await _storage.read(key: _passwordsKey);
-    if (jsonString == null) return [];
-
-    final List<dynamic> decoded = jsonDecode(jsonString);
-    return decoded.map((item) {
-      return {
-        'title': item['title'] as String,
-        'username': item['username'] as String,
-        'password': EncryptionService.decryptText(item['password'] as String),
-        'category': item['category'] as String,
-      };
-    }).toList();
-  }
-}
 
 // ============ KATEGORİ BİLGİLERİ ============
 class Category {
@@ -194,6 +99,7 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
   bool _isLoading = true;
   bool _isFirstTime = false;
   bool _isConfirming = false;
+  bool _isBusy = false;
   String _firstPassword = '';
 
   @override
@@ -203,26 +109,44 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
   }
 
   Future<void> _initialize() async {
-    await EncryptionService.initialize();
-    final savedPassword = await StorageService.getMasterPassword();
+    final state = await vault.state();
     setState(() {
-      _isFirstTime = savedPassword == null;
+      _isFirstTime = state == VaultState.empty;
       _isLoading = false;
     });
   }
 
   Future<void> _handleSubmit() async {
+    if (_isBusy) return;
     final input = _passwordController.text;
     if (input.isEmpty) {
       _showError('Şifre boş olamaz!');
       return;
     }
 
+    setState(() => _isBusy = true);
+    try {
+      await _submit(input);
+    } on LockedOutException catch (e) {
+      _showError('Çok fazla yanlış deneme. ${e.remaining.inSeconds + 1} sn bekleyin.');
+      _passwordController.clear();
+    } on WrongPasswordException {
+      _showError('Yanlış şifre!');
+      _passwordController.clear();
+    } on VaultCryptoException catch (e) {
+      // Fail-closed: kasa açılmaz, hata kullanıcıya gösterilir.
+      _showError('Kasa açılamadı: ${e.message}');
+    } finally {
+      if (mounted) setState(() => _isBusy = false);
+    }
+  }
+
+  Future<void> _submit(String input) async {
     if (_isFirstTime) {
       if (!_isConfirming) {
         // İlk giriş
-        if (input.length < 4) {
-          _showError('Şifre en az 4 karakter olmalı!');
+        if (input.length < VaultService.minPasswordLength) {
+          _showError('Şifre en az ${VaultService.minPasswordLength} karakter olmalı!');
           return;
         }
         setState(() {
@@ -233,8 +157,8 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
       } else {
         // Onay girişi
         if (input == _firstPassword) {
-          await StorageService.setMasterPassword(input);
-          _goToHome();
+          _firstPassword = '';
+          _goToHome(await vault.create(input));
         } else {
           _showError('Şifreler eşleşmiyor!');
           setState(() {
@@ -245,25 +169,22 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
         }
       }
     } else {
-      // Normal giriş
-      final savedPassword = await StorageService.getMasterPassword();
-      if (input == savedPassword) {
-        _goToHome();
-      } else {
-        _showError('Yanlış şifre!');
-        _passwordController.clear();
-      }
+      // Normal giriş: parola, kasanın GCM etiketiyle çözülebilmesiyle doğrulanır.
+      _goToHome(await vault.unlock(input));
     }
   }
 
-  void _goToHome() {
+  void _goToHome(List<Map<String, String>> entries) {
+    _passwordController.clear();
+    if (!mounted) return;
     Navigator.pushReplacement(
       context,
-      MaterialPageRoute(builder: (context) => const HomeScreen()),
+      MaterialPageRoute(builder: (context) => HomeScreen(initialEntries: entries)),
     );
   }
 
   void _showError(String message) {
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message), backgroundColor: Colors.red),
     );
@@ -307,7 +228,7 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
               Container(
                 padding: const EdgeInsets.all(20),
                 decoration: BoxDecoration(
-                  color: Colors.blue.withOpacity(0.1),
+                  color: Colors.blue.withValues(alpha: 0.1),
                   shape: BoxShape.circle,
                 ),
                 child: Icon(
@@ -341,12 +262,15 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
                 width: double.infinity,
                 height: 56,
                 child: ElevatedButton(
-                  onPressed: _handleSubmit,
+                  onPressed: _isBusy ? null : _handleSubmit,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.blue,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                   ),
-                  child: Text(buttonText, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                  child: _isBusy
+                      ? const SizedBox(
+                          width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2))
+                      : Text(buttonText, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
                 ),
               ),
             ],
@@ -359,34 +283,59 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
 
 // ============ ANA EKRAN ============
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, required this.initialEntries});
+
+  final List<Map<String, String>> initialEntries;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
-  List<Map<String, String>> passwords = [];
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
+  late List<Map<String, String>> passwords = widget.initialEntries;
   String _searchQuery = '';
   String _selectedCategory = 'Tümü';
-  bool _isLoading = true;
+  bool _locked = false;
 
   @override
   void initState() {
     super.initState();
-    _loadPasswords();
+    WidgetsBinding.instance.addObserver(this);
   }
 
-  Future<void> _loadPasswords() async {
-    final loaded = await StorageService.loadPasswords();
-    setState(() {
-      passwords = loaded;
-      _isLoading = false;
-    });
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Arka plana geçince kilitle ve bellekteki anahtarı temizle.
+    if (state == AppLifecycleState.paused) _lock();
+  }
+
+  void _lock() {
+    if (_locked) return;
+    _locked = true;
+    vault.lock();
+    passwords = [];
+    clipboardGuard.clearNow();
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (context) => const MasterPasswordScreen()),
+      (route) => false,
+    );
   }
 
   Future<void> _savePasswords() async {
-    await StorageService.savePasswords(passwords);
+    try {
+      await vault.save(passwords);
+    } on VaultCryptoException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Kaydedilemedi: ${e.message}'), backgroundColor: Colors.red),
+      );
+    }
   }
 
   List<Map<String, String>> get filteredPasswords {
@@ -410,7 +359,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _copyToClipboard(String text) {
-    Clipboard.setData(ClipboardData(text: text));
+    // 30 sn sonra pano temizlenir.
+    clipboardGuard.copy(text);
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Şifre kopyalandı!'), duration: Duration(seconds: 1)),
     );
@@ -418,12 +368,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    if (_isLoading) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
-    }
-
     return Scaffold(
       appBar: AppBar(
         title: const Text('SecureVault', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -432,12 +376,7 @@ class _HomeScreenState extends State<HomeScreen> {
         actions: [
           IconButton(
             icon: const Icon(Icons.logout),
-            onPressed: () {
-              Navigator.pushReplacement(
-                context,
-                MaterialPageRoute(builder: (context) => const MasterPasswordScreen()),
-              );
-            },
+            onPressed: _lock,
           ),
         ],
       ),
@@ -506,7 +445,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 Container(
                                   padding: const EdgeInsets.all(12),
                                   decoration: BoxDecoration(
-                                    color: Category.colors[category]!.withOpacity(0.2),
+                                    color: Category.colors[category]!.withValues(alpha: 0.2),
                                     borderRadius: BorderRadius.circular(12),
                                   ),
                                   child: Icon(Category.icons[category], color: Category.colors[category]),
@@ -616,7 +555,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Category.colors[item['category']]!.withOpacity(0.2),
+                    color: Category.colors[item['category']]!.withValues(alpha: 0.2),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Icon(Category.icons[item['category']], color: Category.colors[item['category']], size: 32),
