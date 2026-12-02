@@ -210,3 +210,13 @@ kept. On v2:
 The deletion of the v1 key, IV and master password from storage is covered
 by the unit tests only; it was not inspected on the emulator. The app has not
 been tested on a physical device or on iOS.
+
+## Author
+
+**Kaan Alabalık**
+- GitHub: [@kaanalabalik](https://github.com/kaanalabalik)
+- LinkedIn: [Kaan Alabalık](https://www.linkedin.com/in/kaan-alabalik-180222365/)
+
+## License
+
+This project is licensed under the MIT License.
