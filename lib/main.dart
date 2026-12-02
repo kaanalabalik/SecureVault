@@ -307,7 +307,7 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
               Container(
                 padding: const EdgeInsets.all(20),
                 decoration: BoxDecoration(
-                  color: Colors.blue.withOpacity(0.1),
+                  color: Colors.blue.withValues(alpha: 0.1),
                   shape: BoxShape.circle,
                 ),
                 child: Icon(
@@ -506,7 +506,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 Container(
                                   padding: const EdgeInsets.all(12),
                                   decoration: BoxDecoration(
-                                    color: Category.colors[category]!.withOpacity(0.2),
+                                    color: Category.colors[category]!.withValues(alpha: 0.2),
                                     borderRadius: BorderRadius.circular(12),
                                   ),
                                   child: Icon(Category.icons[category], color: Category.colors[category]),
@@ -616,7 +616,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Category.colors[item['category']]!.withOpacity(0.2),
+                    color: Category.colors[item['category']]!.withValues(alpha: 0.2),
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Icon(Category.icons[item['category']], color: Category.colors[item['category']], size: 32),
