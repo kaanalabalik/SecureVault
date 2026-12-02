@@ -191,5 +191,22 @@ the throttle delay, saving while locked, locking on pause and clipboard
 clearing. Tests use reduced Argon2id parameters for speed; one test checks
 that the production defaults are the OWASP values.
 
-The v2 changes were verified with `flutter analyze` and `flutter test` only.
-They have not been tested on a physical device.
+### Manual migration test
+
+The v1 -> v2 upgrade was also checked by hand on an Android emulator
+(Pixel 6, API 34, debug build). v1 was installed from commit `9fe671b`, a
+4-character master password was set and a few entries were added. The v2
+build was then installed over it without uninstalling, so the app data was
+kept. On v2:
+
+- the app asked for the existing master password instead of creating a new vault;
+- a wrong password was rejected, and the 4-character v1 password was accepted;
+- all entries (title, username, password, category) matched the v1 data;
+- an entry added after migration survived logout and unlock;
+- the vault locked after going to the home screen and returning;
+- a copied password was gone from the clipboard after 30 s;
+- after 3 wrong passwords, the next attempt was refused with a wait message.
+
+The deletion of the v1 key, IV and master password from storage is covered
+by the unit tests only; it was not inspected on the emulator. The app has not
+been tested on a physical device or on iOS.
